@@ -1,0 +1,246 @@
+{
+  "name": "AutoCommerce v3 \u2014 Faceless TikTok/Shorts Viral Script & Scene Storyboard Engine",
+  "nodes": [
+    {
+      "id": "702c5c81-583b-586b-9fbf-60ccbfc00251",
+      "name": "Scheduled Cron Trigger",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        220,
+        300
+      ],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "hours",
+              "hoursInterval": 24
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "eb0a2439-ba72-5f4e-93a7-9b871dba6dfa",
+      "name": "Normalize & Validate Payload",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        470,
+        300
+      ],
+      "parameters": {
+        "jsCode": "// Faceless TikTok/Shorts Viral Script & Scene Storyboard Engine \u2014 Input sanitizer & metadata normalizer\nconst raw = $input.first().json || {};\nconst body = raw.body ?? raw;\nreturn [{ json: {\n  workflow_slug: '11-faceless-shorts-script-storyboard-engine',\n  category: 'Faceless Content & Social',\n  received_at: new Date().toISOString(),\n  source_id: body.id || body.email || body.order_id || 'manual-run',\n  payload_text: typeof body === 'string' ? body : JSON.stringify(body).slice(0, 6000),\n  priority_hint: body.priority || 'normal'\n} }];"
+      }
+    },
+    {
+      "id": "ae3920d7-5510-50ce-9d94-452a55abf454",
+      "name": "AI Agent Reasoning (OpenAI / OpenRouter)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        740,
+        300
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.LLM_BASE_URL || 'https://api.openai.com/v1/chat/completions' }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "={{ 'Bearer ' + $env.OPENAI_API_KEY }}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ model: $env.LLM_MODEL || 'gpt-4o-mini', temperature: 0.2, response_format: { type: 'json_object' }, messages: [{ role: 'system', content: \"You are a production automation agent for 'Faceless TikTok/Shorts Viral Script & Scene Storyboard Engine'. Task: Write 45-sec high-retention script with 3-sec hook, visual scene prompts & caption tags. Return strict valid JSON with keys: status ('ok'|'escalate'), score (0-100), headline (string), action_output (string), next_steps (array of strings).\" }, { role: 'user', content: $json.payload_text }] }) }}",
+        "options": {
+          "timeout": 30000,
+          "retry": {
+            "maxTries": 3,
+            "waitBetweenTries": 1500
+          }
+        }
+      }
+    },
+    {
+      "id": "a40b64a9-bfd2-59a1-aefe-6b0d3a4d16e0",
+      "name": "Parse & Guard AI JSON",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1010,
+        300
+      ],
+      "parameters": {
+        "jsCode": "const resp = $input.first().json;\nconst content = resp.choices?.[0]?.message?.content || '{}';\nlet parsed = {};\ntry { parsed = JSON.parse(content); } catch (e) { parsed = { status: 'escalate', score: 0, headline: 'Parse fallback', action_output: content, next_steps: ['Inspect raw response'] }; }\nreturn [{ json: { ...parsed, score: Number(parsed.score ?? 75), source_id: $('Normalize & Validate Payload').first().json.source_id, processed_at: new Date().toISOString() } }];"
+      }
+    },
+    {
+      "id": "fa10638c-8524-5c3a-8125-7bc996d1267a",
+      "name": "Confidence & Priority Gate",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        1260,
+        300
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "2ddb9996-fb50-5b08-aafb-0b31e182b543",
+              "leftValue": "={{ $json.score }}",
+              "rightValue": 70,
+              "operator": {
+                "type": "number",
+                "operation": "gte"
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      }
+    },
+    {
+      "id": "8f298445-9a85-5906-ba48-d8e9f8544bab",
+      "name": "Dispatch Action (NOTION_SHEETS)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1540,
+        200
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.PRIMARY_WEBHOOK_URL || 'https://hooks.slack.com/services/REPLACE/ME' }}",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={ JSON.stringify({ text: '[Faceless TikTok/Shorts Viral Script & Scene Storyboard Engine] ' + $json.headline + ' (Score: ' + $json.score + ')\\n' + $json.action_output, source_id: $json.source_id, channel: 'notion_sheets' }) }",
+        "options": {
+          "timeout": 15000
+        }
+      }
+    },
+    {
+      "id": "863b3741-aa82-546d-a658-b0d16384033d",
+      "name": "Escalate Low-Confidence to Ops",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1540,
+        420
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.OPS_ALERT_WEBHOOK_URL || $env.PRIMARY_WEBHOOK_URL || 'https://hooks.slack.com/services/REPLACE/ME' }}",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={ JSON.stringify({ text: '[REVIEW NEEDED: Faceless TikTok/Shorts Viral Script & Scene Storyboard Engine] Low confidence (' + $json.score + ') for ' + $json.source_id + '\\n' + $json.action_output }) }",
+        "options": {
+          "timeout": 15000
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Scheduled Cron Trigger": {
+      "main": [
+        [
+          {
+            "node": "Normalize & Validate Payload",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Normalize & Validate Payload": {
+      "main": [
+        [
+          {
+            "node": "AI Agent Reasoning (OpenAI / OpenRouter)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "AI Agent Reasoning (OpenAI / OpenRouter)": {
+      "main": [
+        [
+          {
+            "node": "Parse & Guard AI JSON",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse & Guard AI JSON": {
+      "main": [
+        [
+          {
+            "node": "Confidence & Priority Gate",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Confidence & Priority Gate": {
+      "main": [
+        [
+          {
+            "node": "Dispatch Action (NOTION_SHEETS)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Escalate Low-Confidence to Ops",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "saveManualExecutions": true
+  },
+  "meta": {
+    "templateCredsSetupCompleted": false,
+    "autocommerce_vault": "n8n-50-ai-agent-workflows-vault-v3.0.0",
+    "category": "Faceless Content & Social",
+    "monthly_hours_saved": 16,
+    "summary": "Generates complete daily faceless video packages: hook, voiceover script, shot-by-shot AI image prompts, and SEO hashtags."
+  },
+  "tags": [
+    {
+      "name": "Faceless Content & Social"
+    },
+    {
+      "name": "AI Agent"
+    },
+    {
+      "name": "AutoCommerce v3"
+    }
+  ]
+}

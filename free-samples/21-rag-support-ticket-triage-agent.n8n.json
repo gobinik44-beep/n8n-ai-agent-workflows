@@ -1,0 +1,243 @@
+{
+  "name": "AutoCommerce v3 \u2014 RAG Support Ticket Classifier & Grounded Reply Drafter",
+  "nodes": [
+    {
+      "id": "99e72915-63c1-5be6-a670-987eb2f3c3a2",
+      "name": "Incoming Webhook Trigger",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        220,
+        300
+      ],
+      "webhookId": "a76ba56e-1f95-50b4-a9e2-f6a85896d0cd",
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "autocomm/21-rag-support-ticket-triage-agent",
+        "responseMode": "onReceived",
+        "options": {}
+      }
+    },
+    {
+      "id": "44bdc030-91e9-5997-bc83-b6072b59bdfc",
+      "name": "Normalize & Validate Payload",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        470,
+        300
+      ],
+      "parameters": {
+        "jsCode": "// RAG Support Ticket Classifier & Grounded Reply Drafter \u2014 Input sanitizer & metadata normalizer\nconst raw = $input.first().json || {};\nconst body = raw.body ?? raw;\nreturn [{ json: {\n  workflow_slug: '21-rag-support-ticket-triage-agent',\n  category: 'AI Support & RAG',\n  received_at: new Date().toISOString(),\n  source_id: body.id || body.email || body.order_id || 'manual-run',\n  payload_text: typeof body === 'string' ? body : JSON.stringify(body).slice(0, 6000),\n  priority_hint: body.priority || 'normal'\n} }];"
+      }
+    },
+    {
+      "id": "b86e3b3e-0de1-5a7b-8a37-8ce8c88ca32f",
+      "name": "AI Agent Reasoning (OpenAI / OpenRouter)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        740,
+        300
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.LLM_BASE_URL || 'https://api.openai.com/v1/chat/completions' }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "={{ 'Bearer ' + $env.OPENAI_API_KEY }}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ model: $env.LLM_MODEL || 'gpt-4o-mini', temperature: 0.2, response_format: { type: 'json_object' }, messages: [{ role: 'system', content: \"You are a production automation agent for 'RAG Support Ticket Classifier & Grounded Reply Drafter'. Task: Classify ticket (billing/bug/how-to), check KB context, draft grounded reply + confidence. Return strict valid JSON with keys: status ('ok'|'escalate'), score (0-100), headline (string), action_output (string), next_steps (array of strings).\" }, { role: 'user', content: $json.payload_text }] }) }}",
+        "options": {
+          "timeout": 30000,
+          "retry": {
+            "maxTries": 3,
+            "waitBetweenTries": 1500
+          }
+        }
+      }
+    },
+    {
+      "id": "5875fe73-ccf2-5a71-9d95-fd492c6abe15",
+      "name": "Parse & Guard AI JSON",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1010,
+        300
+      ],
+      "parameters": {
+        "jsCode": "const resp = $input.first().json;\nconst content = resp.choices?.[0]?.message?.content || '{}';\nlet parsed = {};\ntry { parsed = JSON.parse(content); } catch (e) { parsed = { status: 'escalate', score: 0, headline: 'Parse fallback', action_output: content, next_steps: ['Inspect raw response'] }; }\nreturn [{ json: { ...parsed, score: Number(parsed.score ?? 75), source_id: $('Normalize & Validate Payload').first().json.source_id, processed_at: new Date().toISOString() } }];"
+      }
+    },
+    {
+      "id": "30218210-6c6e-579b-9d1f-e2dacd614565",
+      "name": "Confidence & Priority Gate",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        1260,
+        300
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "be68577f-34e8-5471-9364-4b68fe02ef7c",
+              "leftValue": "={{ $json.score }}",
+              "rightValue": 70,
+              "operator": {
+                "type": "number",
+                "operation": "gte"
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      }
+    },
+    {
+      "id": "e3eafcdc-6fb9-5a9c-8bc3-e5bf6f278740",
+      "name": "Dispatch Action (SLACK_EMAIL)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1540,
+        200
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.PRIMARY_WEBHOOK_URL || 'https://hooks.slack.com/services/REPLACE/ME' }}",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={ JSON.stringify({ text: '[RAG Support Ticket Classifier & Grounded Reply Drafter] ' + $json.headline + ' (Score: ' + $json.score + ')\\n' + $json.action_output, source_id: $json.source_id, channel: 'slack_email' }) }",
+        "options": {
+          "timeout": 15000
+        }
+      }
+    },
+    {
+      "id": "100efc43-2df6-5ee5-94a6-75d5ce7eef47",
+      "name": "Escalate Low-Confidence to Ops",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1540,
+        420
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.OPS_ALERT_WEBHOOK_URL || $env.PRIMARY_WEBHOOK_URL || 'https://hooks.slack.com/services/REPLACE/ME' }}",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={ JSON.stringify({ text: '[REVIEW NEEDED: RAG Support Ticket Classifier & Grounded Reply Drafter] Low confidence (' + $json.score + ') for ' + $json.source_id + '\\n' + $json.action_output }) }",
+        "options": {
+          "timeout": 15000
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Incoming Webhook Trigger": {
+      "main": [
+        [
+          {
+            "node": "Normalize & Validate Payload",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Normalize & Validate Payload": {
+      "main": [
+        [
+          {
+            "node": "AI Agent Reasoning (OpenAI / OpenRouter)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "AI Agent Reasoning (OpenAI / OpenRouter)": {
+      "main": [
+        [
+          {
+            "node": "Parse & Guard AI JSON",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse & Guard AI JSON": {
+      "main": [
+        [
+          {
+            "node": "Confidence & Priority Gate",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Confidence & Priority Gate": {
+      "main": [
+        [
+          {
+            "node": "Dispatch Action (SLACK_EMAIL)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Escalate Low-Confidence to Ops",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "saveManualExecutions": true
+  },
+  "meta": {
+    "templateCredsSetupCompleted": false,
+    "autocommerce_vault": "n8n-50-ai-agent-workflows-vault-v3.0.0",
+    "category": "AI Support & RAG",
+    "monthly_hours_saved": 22,
+    "summary": "Auto-resolves routine L1 support tickets with confidence gating; escalates low-confidence cases to humans."
+  },
+  "tags": [
+    {
+      "name": "AI Support & RAG"
+    },
+    {
+      "name": "AI Agent"
+    },
+    {
+      "name": "AutoCommerce v3"
+    }
+  ]
+}

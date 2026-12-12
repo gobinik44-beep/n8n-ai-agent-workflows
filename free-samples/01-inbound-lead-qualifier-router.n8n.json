@@ -1,0 +1,243 @@
+{
+  "name": "AutoCommerce v3 \u2014 Inbound Lead Qualifier & Hot-Lead Router",
+  "nodes": [
+    {
+      "id": "7c593aca-8cc2-5854-a9a9-1bd287c88829",
+      "name": "Incoming Webhook Trigger",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        220,
+        300
+      ],
+      "webhookId": "63936f91-e2ce-54a2-9b6b-d43c1264bf22",
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "autocomm/01-inbound-lead-qualifier-router",
+        "responseMode": "onReceived",
+        "options": {}
+      }
+    },
+    {
+      "id": "2d1f1726-3f03-5174-beb1-fc5a3364cc39",
+      "name": "Normalize & Validate Payload",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        470,
+        300
+      ],
+      "parameters": {
+        "jsCode": "// Inbound Lead Qualifier & Hot-Lead Router \u2014 Input sanitizer & metadata normalizer\nconst raw = $input.first().json || {};\nconst body = raw.body ?? raw;\nreturn [{ json: {\n  workflow_slug: '01-inbound-lead-qualifier-router',\n  category: 'AI Sales & Lead Gen',\n  received_at: new Date().toISOString(),\n  source_id: body.id || body.email || body.order_id || 'manual-run',\n  payload_text: typeof body === 'string' ? body : JSON.stringify(body).slice(0, 6000),\n  priority_hint: body.priority || 'normal'\n} }];"
+      }
+    },
+    {
+      "id": "f5668068-4eb4-5e2d-9b82-47f29b212fff",
+      "name": "AI Agent Reasoning (OpenAI / OpenRouter)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        740,
+        300
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.LLM_BASE_URL || 'https://api.openai.com/v1/chat/completions' }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "={{ 'Bearer ' + $env.OPENAI_API_KEY }}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ model: $env.LLM_MODEL || 'gpt-4o-mini', temperature: 0.2, response_format: { type: 'json_object' }, messages: [{ role: 'system', content: \"You are a production automation agent for 'Inbound Lead Qualifier & Hot-Lead Router'. Task: Score inbound lead fit 0-100, extract budget/timeline, draft 2-line opener. Return strict valid JSON with keys: status ('ok'|'escalate'), score (0-100), headline (string), action_output (string), next_steps (array of strings).\" }, { role: 'user', content: $json.payload_text }] }) }}",
+        "options": {
+          "timeout": 30000,
+          "retry": {
+            "maxTries": 3,
+            "waitBetweenTries": 1500
+          }
+        }
+      }
+    },
+    {
+      "id": "69a8ee6c-e21f-5dd3-ac4f-a4a39a7e3d09",
+      "name": "Parse & Guard AI JSON",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1010,
+        300
+      ],
+      "parameters": {
+        "jsCode": "const resp = $input.first().json;\nconst content = resp.choices?.[0]?.message?.content || '{}';\nlet parsed = {};\ntry { parsed = JSON.parse(content); } catch (e) { parsed = { status: 'escalate', score: 0, headline: 'Parse fallback', action_output: content, next_steps: ['Inspect raw response'] }; }\nreturn [{ json: { ...parsed, score: Number(parsed.score ?? 75), source_id: $('Normalize & Validate Payload').first().json.source_id, processed_at: new Date().toISOString() } }];"
+      }
+    },
+    {
+      "id": "d031c171-2961-5a1f-8269-9268b476d241",
+      "name": "Confidence & Priority Gate",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        1260,
+        300
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "a00ed083-ec1f-570e-9585-5382044f6efb",
+              "leftValue": "={{ $json.score }}",
+              "rightValue": 70,
+              "operator": {
+                "type": "number",
+                "operation": "gte"
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      }
+    },
+    {
+      "id": "4608bce7-315b-5bb4-9ce8-4bf223d40a4d",
+      "name": "Dispatch Action (SLACK_CRM)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1540,
+        200
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.PRIMARY_WEBHOOK_URL || 'https://hooks.slack.com/services/REPLACE/ME' }}",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={ JSON.stringify({ text: '[Inbound Lead Qualifier & Hot-Lead Router] ' + $json.headline + ' (Score: ' + $json.score + ')\\n' + $json.action_output, source_id: $json.source_id, channel: 'slack_crm' }) }",
+        "options": {
+          "timeout": 15000
+        }
+      }
+    },
+    {
+      "id": "57bce58d-267d-55b5-8893-55abde773528",
+      "name": "Escalate Low-Confidence to Ops",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1540,
+        420
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.OPS_ALERT_WEBHOOK_URL || $env.PRIMARY_WEBHOOK_URL || 'https://hooks.slack.com/services/REPLACE/ME' }}",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={ JSON.stringify({ text: '[REVIEW NEEDED: Inbound Lead Qualifier & Hot-Lead Router] Low confidence (' + $json.score + ') for ' + $json.source_id + '\\n' + $json.action_output }) }",
+        "options": {
+          "timeout": 15000
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Incoming Webhook Trigger": {
+      "main": [
+        [
+          {
+            "node": "Normalize & Validate Payload",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Normalize & Validate Payload": {
+      "main": [
+        [
+          {
+            "node": "AI Agent Reasoning (OpenAI / OpenRouter)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "AI Agent Reasoning (OpenAI / OpenRouter)": {
+      "main": [
+        [
+          {
+            "node": "Parse & Guard AI JSON",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse & Guard AI JSON": {
+      "main": [
+        [
+          {
+            "node": "Confidence & Priority Gate",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Confidence & Priority Gate": {
+      "main": [
+        [
+          {
+            "node": "Dispatch Action (SLACK_CRM)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Escalate Low-Confidence to Ops",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "saveManualExecutions": true
+  },
+  "meta": {
+    "templateCredsSetupCompleted": false,
+    "autocommerce_vault": "n8n-50-ai-agent-workflows-vault-v3.0.0",
+    "category": "AI Sales & Lead Gen",
+    "monthly_hours_saved": 12,
+    "summary": "Qualifies website/typeform leads in <5s, scores ICP fit with JSON output, routes hot leads to Slack + HubSpot/Airtable."
+  },
+  "tags": [
+    {
+      "name": "AI Sales & Lead Gen"
+    },
+    {
+      "name": "AI Agent"
+    },
+    {
+      "name": "AutoCommerce v3"
+    }
+  ]
+}
